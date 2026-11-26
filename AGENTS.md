@@ -195,7 +195,9 @@ such as `dim.gap_imp_mv_dim` exist only in SQL migrations, not as Python classes
 
 Fact tables defined in migrations: `ais_point_fact` (partitioned by
 `spatial_part_key`, **no loader in the repo yet**), `ais_traj_fact`,
-`ais_stop_fact`, `ais_gap_fact`.
+`ais_stop_fact`, `ais_gap_fact`, `ais_traj_grid_fact` (trajectory/stop segment
+× touched grid-cell visit for any registered grid type; `grid_type_id` is on the
+fact for pruning).
 
 ### Spatial partitioning & grid support (core + schema)
 Relevant starting points for grid-mapped trajectory work:
@@ -232,7 +234,9 @@ Location: `packages/schema/src/aau_ais_schema/sql/`.
 Current pairs: `v001/u001` initial schema (dim tables + `ais_point_fact`,
 `ais_traj_fact`, `ais_stop_fact`), `v002/u002` gap tables +
 `dim.gap_type_dim`/`dim.gap_imp_mv_dim`, `v003/u003` `ais.stot`
-date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`.
+date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`,
+`v005/u005` `dim.grid_type_dim` + `dim.grid_cell_dim` +
+`lakehouse.fact.ais_traj_grid_fact`.
 
 The `v`/`u` prefixes are how the CLI selects which migrations to run
 (`file.name.startswith("v"/"u")`), so **naming matters** — keep the `v`/`u`

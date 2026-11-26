@@ -51,14 +51,14 @@ Written by the Python `Dimension` subclasses in `dim/`:
 `vessel_name_dim`, `pos_type_dim`, `cargo_type_dim`, `call_sign_dim`,
 `destination_dim`, `nav_status_dim`, `traj_type_dim`,
 `traj_state_change_dim`, `traj_geom_dim`, `stop_geom_dim`, `gap_type_dim`,
-`spatial_part_key_geom_dim`
+`spatial_part_key_geom_dim`, `grid_type_dim`, `grid_cell_dim`
 
 Surrogate keys are backed by per-table sequences
 (e.g. `vessel_dim_vessel_id_seq`); smart keys (e.g. `date_id`, `time_id`) are
 carried directly in the source data.
 
 Only present in SQL (no Python loader yet): `depth_grid_dim`,
-`half_degree_grid_dim`, `gap_imp_mv_dim`.
+`half_degree_grid_dim`, `gap_imp_mv_dim`, `grid_type_dim`, `grid_cell_dim`.
 
 ### Facts (`lakehouse.fact`)
 - `ais_point_fact` — AIS points, partitioned by `spatial_part_key`
@@ -67,6 +67,16 @@ Only present in SQL (no Python loader yet): `depth_grid_dim`,
 - `ais_traj_fact` — trajectory segments ('in motion').
 - `ais_stop_fact` — stationary segments.
 - `ais_gap_fact` — gaps between consecutive segments of a vessel.
+- `ais_traj_grid_fact` — one row per trajectory/stop segment per touched grid
+  cell visit, for any registered grid type, with allocated distance, duration,
+  speed and point-level measures. `grid_type_id` is carried on the fact for
+  pruning/grouping; cells live in the native `grid_cell_dim` dimension.
+
+![Cell measures of ais_traj_grid_fact](docs/ais_traj_grid_fact_columns.png)
+
+Each cell visit is split into `entry_*`, `cell_*` and `exit_*` distance/time
+pieces at the first and last AIS points inside the cell. Those two anchor points
+are referenced by `first_ais_point_id` and `last_ais_point_id`.
 
 ### Views & macros
 - `lakehouse.main.vessel_activity` — union of traj/stop facts joined with
@@ -121,7 +131,8 @@ is the idempotency guard — sources already loaded successfully are skipped.
 
 Current pairs: `v001/u001` initial schema (dims, point/traj/stop facts,
 vessel_activity view), `v002/u002` gap tables, `v003/u003` `ais.stot` macro,
-`v004/u004` `spatial_part_key_geom_dim`.
+`v004/u004` `spatial_part_key_geom_dim`, `v005/u005` `grid_type_dim`,
+`grid_cell_dim` and `ais_traj_grid_fact`.
 
 Keep `v`/`u` prefixes paired and zero-padded — the CLI selects migrations
 purely by name prefix.
