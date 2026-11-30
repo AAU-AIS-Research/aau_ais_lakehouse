@@ -1,4 +1,5 @@
 import math
+from itertools import product
 
 # Default quadkey depth of the spatial_part_key used for partitioning
 # ais_point_fact. Fits in the uinteger (32 bit) spatial_part_key column.
@@ -87,3 +88,40 @@ def compute_qkey_range(
     sto = quadkey_to_int(b)
 
     return (sfrom, sto)
+
+
+def descendants(quadkey: str, partitioning_depth: int) -> list[str]:
+    """
+    Return all cells represented by `quadkey` at `partitioning_depth`.
+
+    Examples:
+        divide("1023221", 8)
+        -> [
+            "10232210",
+            "10232211",
+            "10232212",
+            "10232213"
+        ]
+
+        divide("1023221", 9)
+        -> 16 quadkeys
+
+        divide("1023221", 7)
+        -> ["1023221"]
+
+        divide("1023221", 5)
+        -> ["10232"]
+    """
+    depth = len(quadkey)
+
+    if partitioning_depth < depth:
+        return [quadkey[:partitioning_depth]]
+
+    if partitioning_depth == depth:
+        return [quadkey]
+
+    extra_levels = partitioning_depth - depth
+
+    return [
+        quadkey + "".join(suffix) for suffix in product("0123", repeat=extra_levels)
+    ]
