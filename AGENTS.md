@@ -254,7 +254,8 @@ Current pairs: `v001/u001` initial schema (dim tables + `ais_point_fact`,
 date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`,
 `v005/u005` `dim.grid_type_dim` + `dim.grid_cell_dim` +
 `lakehouse.fact.ais_traj_grid_fact`, `v006/u006` `vessel_id`/`ais_traj_id`/
-`ais_stop_id` columns of `lakehouse.staging.cross_day_gap`.
+`ais_stop_id` columns of `lakehouse.staging.cross_day_gap`, `v007/u007` `SORTED BY
+(start_date_id, vessel_id)` on `ais_traj_fact` and `ais_stop_fact`.
 
 The `v`/`u` prefixes are how the CLI selects which migrations to run
 (`file.name.startswith("v"/"u")`), so **naming matters** — keep the `v`/`u`
