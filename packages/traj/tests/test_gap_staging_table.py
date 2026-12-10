@@ -5,12 +5,11 @@ that stands in for Hardcharger.
 
 from datetime import date
 
-import duckdb
 import pyarrow as pa
 import pytest
-from aau_ais_core.duckdb_macros import create_temporal_id_to_timestamp
 
 from aau_ais_traj.gap_staging_table import StagingTable
+from tests.fakes import FakeConnection as _Connection
 
 COLUMNS = [
     "mmsi",
@@ -27,45 +26,6 @@ COLUMNS = [
     "start_point",
     "end_point",
 ]
-
-
-class _Cursor:
-    def __init__(self, con: duckdb.DuckDBPyConnection):
-        self.__con = con
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-    def execute(self, q: str, parameters=None):
-        self.__con.execute(q, parameters)
-        return self.__con
-
-    def adbc_ingest(self, table, data, mode, temporary):
-        assert mode == "replace" and temporary
-        self.__con.register("ingest_data", data)
-        self.__con.execute(
-            f'CREATE OR REPLACE TEMP TABLE "{table}" AS SELECT * FROM ingest_data'
-        )
-        self.__con.unregister("ingest_data")
-
-
-class _Connection:
-    """The part of an ADBC connection that StagingTable uses."""
-
-    def __init__(self):
-        self.duckdb = duckdb.connect()
-        self.duckdb.execute("ATTACH ':memory:' AS lakehouse")
-        self.duckdb.execute("CREATE SCHEMA lakehouse.staging")
-        create_temporal_id_to_timestamp(self.duckdb)
-        self.duckdb.execute(
-            "CREATE MACRO stot(date_id, time_id) AS temporal_id_to_timestamp(date_id, time_id)"
-        )
-
-    def cursor(self):
-        return _Cursor(self.duckdb)
 
 
 def _track(mmsi, start_date_id, start_time_id, end_date_id, end_time_id):

@@ -64,3 +64,34 @@ def test_overlapping_tracks_do_not_create_gaps():
     )
 
     assert _spans(gaps) == [(50000, 60000, "st")]
+
+
+def test_gaps_follow_time_order_across_hour_midnight_and_day_boundaries():
+    rows = [
+        (1, 20260101, 93000, 20260101, 95959, "in motion"),
+        (1, 20260101, 100000, 20260101, 120000, "stationary"),
+        (1, 20260101, 235000, 20260101, 235959, "in motion"),
+        (1, 20260102, 0, 20260102, 500, "in motion"),
+        (1, 20260102, 600, 20260102, 10000, "stationary"),
+        (1, 20260110, 80000, 20260110, 90000, "in motion"),
+    ]
+
+    gaps = transform_traj_to_gap.transform(_tracks(list(reversed(rows))))
+
+    actual = sorted(
+        zip(
+            gaps["start_date_id"].to_pylist(),
+            gaps["start_time_id"].to_pylist(),
+            gaps["end_date_id"].to_pylist(),
+            gaps["end_time_id"].to_pylist(),
+            gaps["gap_type"].to_pylist(),
+            gaps["seconds"].to_pylist(),
+        )
+    )
+    assert actual == [
+        (20260101, 95959, 20260101, 100000, "ts", 1),
+        (20260101, 120000, 20260101, 235000, "st", 42600),
+        (20260101, 235959, 20260102, 0, "tt", 1),
+        (20260102, 500, 20260102, 600, "ts", 60),
+        (20260102, 10000, 20260110, 80000, "st", 8 * 86400 + 7 * 3600),
+    ]
