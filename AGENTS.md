@@ -263,7 +263,11 @@ date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`,
 `lakehouse.fact.ais_traj_grid_fact`, `v006/u006` `SORTED BY (start_date_id,
 vessel_id)` on `ais_traj_fact`/`ais_stop_fact` and `SORTED BY (end_date_id,
 vessel_id)` on `ais_gap_fact`, `v007/u007` drops the unused
-`lakehouse.staging.cross_day_gap`.
+`lakehouse.staging.cross_day_gap`, `v008/u008` the origin-destination macros in
+`ais.main` over `ais_traj_grid_fact` (`od_vessel_counts`, `od_vessel_count`,
+`od_vessel_count_rings`, `od_vessel_corridor`, plus the helpers
+`od_entry_epoch`, `quadkey_to_tile`, `tile_to_quadkey`, `quadkey_rings`; tested
+by `packages/schema/tests/test_od_macros.py`).
 
 The `v`/`u` prefixes are how the CLI selects which migrations to run
 (`file.name.startswith("v"/"u")`), so **naming matters** — keep the `v`/`u`

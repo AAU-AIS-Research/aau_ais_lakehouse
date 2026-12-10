@@ -82,6 +82,20 @@ are referenced by `first_ais_point_id` and `last_ais_point_id`.
 - `lakehouse.main.vessel_activity` — union of traj/stop facts joined with
   vessel and geometry dimensions.
 - `ais.stot(date_key, time_key)` — date/time smart keys to timestamp.
+- Origin-destination macros in `ais.main` (`v008`), over
+  `ais_traj_grid_fact` 'in motion' visits, filterable by date, vessel type,
+  transponder type and flag:
+  - `od_vessel_counts(origin_cell, destination_cells, direction := '->', ...)` —
+    vessels, trajectories and travel durations from one cell to each of a list
+    of cells, in one fact scan; `direction` is `'->'`, `'<-'` or `'<->'`.
+  - `od_vessel_count(origin_cell, destination_cell, ...)` — the same for one
+    destination.
+  - `od_vessel_count_rings(origin_cell, rings := 1, ...)` — to every
+    neighbouring quadkey cell within `rings` rings.
+  - `od_vessel_corridor(origin_cell, destination_cell, ...)` — every cell the
+    connecting trajectories pass through, with counts and durations.
+  - Helpers: `od_entry_epoch`, `quadkey_to_tile`, `tile_to_quadkey`,
+    `quadkey_rings`.
 - Quadkey encoders (`quadkey_uint32_encode` etc.), `minutes_since_midnight`.
 
 ## Load Pipeline
@@ -132,7 +146,8 @@ is the idempotency guard — sources already loaded successfully are skipped.
 Current pairs: `v001/u001` initial schema (dims, point/traj/stop facts,
 vessel_activity view), `v002/u002` gap tables, `v003/u003` `ais.stot` macro,
 `v004/u004` `spatial_part_key_geom_dim`, `v005/u005` `grid_type_dim`,
-`grid_cell_dim` and `ais_traj_grid_fact`.
+`grid_cell_dim` and `ais_traj_grid_fact`, `v006/u006` fact sort orders,
+`v007/u007` drops the gap staging table, `v008/u008` OD macros.
 
 Keep `v`/`u` prefixes paired and zero-padded — the CLI selects migrations
 purely by name prefix.
