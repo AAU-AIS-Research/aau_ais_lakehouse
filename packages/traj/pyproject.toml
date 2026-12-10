@@ -1,6 +1,6 @@
 [project]
 name = "aau-ais-traj"
-version = "1.2.0"
+version = "2.0.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Kasper Fromm Pedersen", email = "kasperf@cs.aau.dk" }]

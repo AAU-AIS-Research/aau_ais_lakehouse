@@ -36,6 +36,37 @@ where vessel_id is null
         )
 
 
+def delete_replaced(
+    dst_con: Connection,
+    bounds_table: str,
+    load_id: int,
+    min_date_id: int,
+    max_date_id: int,
+) -> int:
+    """
+    Deletes the gaps that the load load_id replaces: per vessel in bounds_table,
+    the gaps not written by load_id that end at a track that starts after
+    lower_key and up to and including upper_key (date_id * 1_000_000 + time_id).
+    All of them end in [min_date_id; max_date_id]. Does not commit.
+    """
+    q = f"""
+DELETE FROM lakehouse.fact.ais_gap_fact AS g
+USING {bounds_table} AS b
+WHERE g.vessel_id = b.vessel_id
+    AND g.load_id <> $1
+    AND g.end_date_id BETWEEN $2 AND $3
+    AND g.end_date_id::BIGINT * 1000000 + g.end_time_id > b.lower_key
+    AND g.end_date_id::BIGINT * 1000000 + g.end_time_id <= b.upper_key;
+"""
+    with dst_con.cursor() as curs:
+        rows = curs.execute(
+            q, parameters=[load_id, min_date_id, max_date_id]
+        ).fetchall()
+        deleted = rows[0][0] if rows else 0
+        logger.info("%s replaced gaps deleted", deleted)
+        return deleted
+
+
 def __get_max_fact_id(dst_con: Connection) -> int:
     with dst_con.cursor() as curs:
         return (

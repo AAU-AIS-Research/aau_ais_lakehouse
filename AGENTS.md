@@ -126,9 +126,8 @@ callback (context `obj`, exposed as `AISContext`):
 
 `db` commands connect through `settings.hardcharger.connect(autocommit=True)` and
 execute migrations/queries via an ADBC `Connection` cursor. Gap loading is not
-exposed via the CLI — call `aau_ais_traj.extract_traj_to_gap` /
-`transform_traj_to_gap` / `load_gap_fact` with `gap_staging_table.StagingTable`
-from Python.
+exposed via the CLI — call `aau_ais_traj.gap_update` (`pending_days`,
+`update_day`, `update_pending`, `reset`) from Python.
 
 ## Architecture: the Load Pipeline
 
@@ -190,16 +189,23 @@ such as `dim.gap_imp_mv_dim` exist only in SQL migrations, not as Python classes
   `end_traj_id`/`end_stop_id`).
 - `extract_traj_to_gap.extract(con, date_id)` — reads one day's traj/stop
   facts (by `start_date_id`), with `vessel_id` and `ais_traj_id`/`ais_stop_id`,
-  as the input of `transform_traj_to_gap`
-  (template `gap_extract.sql.jinja2`).
-- `gap_staging_table.StagingTable` — maintains `lakehouse.staging.cross_day_gap`:
-  the first and last track per `vessel_id` of the days gaps have been
-  created for. Days must be loaded consecutively (the day before or after the
-  loaded range, by `start_date_id`). `merge_into` adds the adjacent side to a
-  day's data before the transform, `expand` updates the table after the load
-  (DELETE + INSERT, so the migration's table definition is kept), and `rebuild`
-  recreates it from the facts (template `gap_staging_rebuild.sql.jinja2`).
-  `merge_into` refuses rows without keys (staged before `v006`): rebuild.
+  as the input of `transform_traj_to_gap` (template `gap_extract.sql.jinja2`);
+  `extract_keys` reads the tracks whose keys are in a (temporary) table.
+- `gap_update` — creates the gaps from the traj/stop facts alone, a day at a
+  time and in any order of days (no staging table). A day is *covered* when it
+  has trajs and stops (days are loaded whole); a gap joins consecutive tracks
+  of a vessel that start in the same run of covered days, and belongs to the
+  day of the track it ends at. A day is *pending* when no successful gap load
+  of the day (`src_id` `ais-gap-<date_id>-<track load_id>`) is newer than its
+  traj/stop loads. `update_day` recomputes, per affected vessel, the gaps
+  between its last track before the day in the run (searched in widening
+  windows, template `gap_track_ends.sql.jinja2`), its tracks on the day, and
+  its first track after the day up to the last day that is not pending; it
+  ingests the new gaps, then deletes the gaps they replace
+  (`load_gap_fact.delete_replaced`, excluding its own `load_id`), so a failed
+  update is repaired by the next. Days must be updated one at a time.
+  `reset` deletes all gaps and marks the gap loads deleted, after which
+  updating the pending days (ascending) rebuilds them.
 - `load_gap_fact.load(...)` — loads gaps into `lakehouse.fact.ais_gap_fact`
   (`ais_gap_id` = max+row_number, via `ais_gap_fact_load.sql.jinja2`), with
   the vessel and track keys from the transform (it raises unless each gap has
@@ -246,16 +252,18 @@ Location: `packages/schema/src/aau_ais_schema/sql/`.
 - `migrations/uNNN_*.sql` — **drop** migrations; applied **descending** on `db drop`.
 - `compaction.sql` — DuckLake checkpoint (expire/merge/cleanup), run by `db compress`.
 - `gap_checks.sql` — manual consistency checks of `ais_gap_fact` against the
-  traj/stop facts and `lakehouse.staging.cross_day_gap` (not run by the CLI).
+  traj/stop facts (not run by the CLI); checks 7 and 8 compare it with a
+  rebuild from the facts.
 
 Current pairs: `v001/u001` initial schema (dim tables + `ais_point_fact`,
 `ais_traj_fact`, `ais_stop_fact`), `v002/u002` gap tables +
 `dim.gap_type_dim`/`dim.gap_imp_mv_dim`, `v003/u003` `ais.stot`
 date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`,
 `v005/u005` `dim.grid_type_dim` + `dim.grid_cell_dim` +
-`lakehouse.fact.ais_traj_grid_fact`, `v006/u006` `vessel_id`/`ais_traj_id`/
-`ais_stop_id` columns of `lakehouse.staging.cross_day_gap`, `v007/u007` `SORTED BY
-(start_date_id, vessel_id)` on `ais_traj_fact` and `ais_stop_fact`.
+`lakehouse.fact.ais_traj_grid_fact`, `v006/u006` `SORTED BY (start_date_id,
+vessel_id)` on `ais_traj_fact`/`ais_stop_fact` and `SORTED BY (end_date_id,
+vessel_id)` on `ais_gap_fact`, `v007/u007` drops the unused
+`lakehouse.staging.cross_day_gap`.
 
 The `v`/`u` prefixes are how the CLI selects which migrations to run
 (`file.name.startswith("v"/"u")`), so **naming matters** — keep the `v`/`u`

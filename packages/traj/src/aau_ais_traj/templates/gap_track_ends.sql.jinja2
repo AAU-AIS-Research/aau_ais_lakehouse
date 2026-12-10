@@ -1,0 +1,49 @@
+-- One track per vessel among the tracks that start in the days [$1; $2]: the
+-- first or the last in the order of the gaps (start ascending, end descending).
+-- With vessels, only the vessels in that table.
+WITH tracks AS (
+    SELECT
+        vessel_id,
+        ais_traj_id,
+        NULL::UINTEGER AS ais_stop_id,
+        start_date_id,
+        start_time_id,
+        end_date_id,
+        end_time_id
+    FROM lakehouse.fact.ais_traj_fact
+    WHERE start_date_id BETWEEN $1 AND $2
+{%- if vessels %}
+        AND vessel_id IN (SELECT vessel_id FROM {{ vessels }})
+{%- endif %}
+
+    UNION ALL
+
+    SELECT
+        vessel_id,
+        NULL::UINTEGER AS ais_traj_id,
+        ais_stop_id,
+        start_date_id,
+        start_time_id,
+        end_date_id,
+        end_time_id
+    FROM lakehouse.fact.ais_stop_fact
+    WHERE start_date_id BETWEEN $1 AND $2
+{%- if vessels %}
+        AND vessel_id IN (SELECT vessel_id FROM {{ vessels }})
+{%- endif %}
+)
+SELECT
+    vessel_id,
+    ais_traj_id,
+    ais_stop_id,
+    start_date_id,
+    start_time_id
+FROM tracks
+QUALIFY row_number() OVER (
+    PARTITION BY vessel_id
+{%- if last %}
+    ORDER BY start_date_id DESC, start_time_id DESC, end_date_id ASC, end_time_id ASC
+{%- else %}
+    ORDER BY start_date_id ASC, start_time_id ASC, end_date_id DESC, end_time_id DESC
+{%- endif %}
+) = 1

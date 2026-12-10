@@ -1,5 +1,6 @@
 -- Tracks (trajectories and stops) that start in the days [$1; $2], with their
--- keys: ais_traj_id for a trajectory, ais_stop_id for a stop.
+-- keys: ais_traj_id for a trajectory, ais_stop_id for a stop. With keys, only
+-- the tracks whose key is in that table.
 WITH traj_data AS (
     SELECT
         ais_traj_id,
@@ -18,6 +19,9 @@ WITH traj_data AS (
     FROM lakehouse.fact.ais_traj_fact
         INNER JOIN dim.traj_geom_dim USING (geom_id)
     WHERE start_date_id BETWEEN $1 AND $2
+{%- if keys %}
+        AND ais_traj_id IN (SELECT ais_traj_id FROM {{ keys }} WHERE ais_traj_id IS NOT NULL)
+{%- endif %}
 ), stop_data AS (
     SELECT
         ais_stop_id,
@@ -36,6 +40,9 @@ WITH traj_data AS (
     FROM lakehouse.fact.ais_stop_fact
         INNER JOIN dim.stop_geom_dim USING (geom_id)
     WHERE start_date_id BETWEEN $1 AND $2
+{%- if keys %}
+        AND ais_stop_id IN (SELECT ais_stop_id FROM {{ keys }} WHERE ais_stop_id IS NOT NULL)
+{%- endif %}
 ), combined AS (
     SELECT *
     FROM traj_data

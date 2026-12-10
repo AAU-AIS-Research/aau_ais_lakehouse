@@ -9,16 +9,16 @@
 -- 4. All gap.vts must be in stop.vte UNION traj.vte
 -- 5. All gap.vte must be in stop.vts UNION traj.vts
 -- 6. Per vessel: There can be no overlap between the internvals in gap UNION ALL stop UNION ALL traj
--- 7. Per vessel: The stop.vts and the traj.vts must be a gap.vte except for the
---    first stop/traj of the vessel. That stop/traj is in the staging table.
--- 8. Per vessel: The stop.vte and traj.vte must be in a gap.vts except for the
---    last stop/traj of the vessel. That stop/traj is in the staging table.
+-- 7. Per vessel: Two consecutive stops/trajs that start in the same run of
+--    covered days (days with both trajs and stops) are joined by a gap.
+-- 8. Per vessel: Every gap joins two consecutive stops/trajs that start in the
+--    same run of covered days.
 -- 9. The track keys of a gap (start_traj_id/start_stop_id, end_traj_id/end_stop_id)
 --    point to the tracks of the same vessel that end where the gap starts and
 --    start where the gap ends.
 --
--- Checks 4, 5, 7 and 8 only look at the stops/trajs in the days that gaps have
--- been loaded for: [min(staging.start_date_id); max(staging.start_date_id)].
+-- Checks 7 and 8 hold once no day is pending (aau_ais_traj.gap_update), and
+-- together say the gaps are exactly those a rebuild from the facts would make.
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -164,40 +164,67 @@ and   (fst.vts < sec.vte and sec.vts < fst.vte)
 ;
 
 --------------------------------------------------------------------------------
--- The stop.vts and the traj.vts must be a gap.vte except for the first stop/traj
--- of each vessel. That stop/traj is in the staging table.
--- The query below should return zero rows for a correct gap and staging table
+-- Two consecutive stops/trajs of a vessel that start in the same run of covered
+-- days are joined by a gap: the gaps a rebuild from the facts would make that
+-- are missing.
+-- The query below must return zero rows once no day is pending.
 --------------------------------------------------------------------------------
-with loaded as (
-    select min(start_date_id) as min_date_id, max(start_date_id) as max_date_id
-    from lakehouse.staging.cross_day_gap
+with days as (
+    select start_date_id as date_id from lakehouse.fact.ais_traj_fact
+    intersect
+    select start_date_id from lakehouse.fact.ais_stop_fact
+), runs as (
+    select
+        date_id,
+        strptime(date_id::varchar, '%Y%m%d')::date - (row_number() over (order by date_id))::int as run
+    from days
 ), tracks as (
-    select vessel_id, start_date_id, start_time_id
-    from lakehouse.fact.ais_traj_fact, loaded
-    where start_date_id between min_date_id and max_date_id
+    select vessel_id, ais_traj_id, null::uinteger as ais_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
+    from lakehouse.fact.ais_traj_fact
     union all
-    select vessel_id, start_date_id, start_time_id
-    from lakehouse.fact.ais_stop_fact, loaded
-    where start_date_id between min_date_id and max_date_id
-), staging_first as (
-    select vessel_id, start_date_id, start_time_id
-    from lakehouse.staging.cross_day_gap
-    qualify row_number() over (partition by vessel_id order by start_date_id asc, start_time_id asc) = 1
-), unmatched_starts as (
-    select vessel_id, start_date_id, start_time_id
-    from tracks
-    except
-    select vessel_id, end_date_id, end_time_id
+    select vessel_id, null::uinteger, ais_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
+    from lakehouse.fact.ais_stop_fact
+), ordered as (
+    select
+        t.*,
+        r.run,
+        lag(r.run)          over w as prev_run,
+        lag(ais_traj_id)    over w as prev_traj_id,
+        lag(ais_stop_id)    over w as prev_stop_id,
+        lag(end_date_id)    over w as prev_end_date_id,
+        lag(end_time_id)    over w as prev_end_time_id
+    from tracks as t
+        inner join runs as r on r.date_id = t.start_date_id
+    window w as (
+        partition by vessel_id
+        order by start_date_id, start_time_id, end_date_id desc, end_time_id desc
+    )
+), expected as (
+    select
+        vessel_id,
+        prev_traj_id        as start_traj_id,
+        prev_stop_id        as start_stop_id,
+        ais_traj_id         as end_traj_id,
+        ais_stop_id         as end_stop_id,
+        prev_end_date_id    as start_date_id,
+        prev_end_time_id    as start_time_id,
+        start_date_id       as end_date_id,
+        start_time_id       as end_time_id
+    from ordered
+    where prev_run = run
+        and (prev_end_date_id, prev_end_time_id) < (start_date_id, start_time_id)
+), actual as (
+    select
+        vessel_id, start_traj_id, start_stop_id, end_traj_id, end_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
     from lakehouse.fact.ais_gap_fact
 )
-select u.*
-from unmatched_starts as u
-where not exists (select 1
-                  from staging_first as s
-                  where s.vessel_id = u.vessel_id
-                  and   s.start_date_id = u.start_date_id
-                  and   s.start_time_id = u.start_time_id)
-order by vessel_id
+select * from expected
+except all
+select * from actual
+order by vessel_id, start_date_id, start_time_id
 ;
 
 --------------------------------------------------------------------------------
@@ -219,40 +246,67 @@ from  unmatched_gap_ends
 ;
 
 --------------------------------------------------------------------------------
--- The stop.vte and traj.vte must be a gap.vts except for the last stop/traj of
--- each vessel. That stop/traj is in the staging table.
--- The query below should return zero rows for a correct gap and staging table
+-- Every gap joins two consecutive stops/trajs of a vessel that start in the
+-- same run of covered days: the gaps a rebuild from the facts would not make
+-- (or would make once only).
+-- The query below must return zero rows once no day is pending.
 --------------------------------------------------------------------------------
-with loaded as (
-    select min(start_date_id) as min_date_id, max(start_date_id) as max_date_id
-    from lakehouse.staging.cross_day_gap
+with days as (
+    select start_date_id as date_id from lakehouse.fact.ais_traj_fact
+    intersect
+    select start_date_id from lakehouse.fact.ais_stop_fact
+), runs as (
+    select
+        date_id,
+        strptime(date_id::varchar, '%Y%m%d')::date - (row_number() over (order by date_id))::int as run
+    from days
 ), tracks as (
-    select vessel_id, end_date_id, end_time_id
-    from lakehouse.fact.ais_traj_fact, loaded
-    where start_date_id between min_date_id and max_date_id
+    select vessel_id, ais_traj_id, null::uinteger as ais_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
+    from lakehouse.fact.ais_traj_fact
     union all
-    select vessel_id, end_date_id, end_time_id
-    from lakehouse.fact.ais_stop_fact, loaded
-    where start_date_id between min_date_id and max_date_id
-), staging_last as (
-    select vessel_id, end_date_id, end_time_id
-    from lakehouse.staging.cross_day_gap
-    qualify row_number() over (partition by vessel_id order by end_date_id desc, end_time_id desc) = 1
-), unmatched_ends as (
-    select vessel_id, end_date_id, end_time_id
-    from tracks
-    except
-    select vessel_id, start_date_id, start_time_id
+    select vessel_id, null::uinteger, ais_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
+    from lakehouse.fact.ais_stop_fact
+), ordered as (
+    select
+        t.*,
+        r.run,
+        lag(r.run)          over w as prev_run,
+        lag(ais_traj_id)    over w as prev_traj_id,
+        lag(ais_stop_id)    over w as prev_stop_id,
+        lag(end_date_id)    over w as prev_end_date_id,
+        lag(end_time_id)    over w as prev_end_time_id
+    from tracks as t
+        inner join runs as r on r.date_id = t.start_date_id
+    window w as (
+        partition by vessel_id
+        order by start_date_id, start_time_id, end_date_id desc, end_time_id desc
+    )
+), expected as (
+    select
+        vessel_id,
+        prev_traj_id        as start_traj_id,
+        prev_stop_id        as start_stop_id,
+        ais_traj_id         as end_traj_id,
+        ais_stop_id         as end_stop_id,
+        prev_end_date_id    as start_date_id,
+        prev_end_time_id    as start_time_id,
+        start_date_id       as end_date_id,
+        start_time_id       as end_time_id
+    from ordered
+    where prev_run = run
+        and (prev_end_date_id, prev_end_time_id) < (start_date_id, start_time_id)
+), actual as (
+    select
+        vessel_id, start_traj_id, start_stop_id, end_traj_id, end_stop_id,
+        start_date_id, start_time_id, end_date_id, end_time_id
     from lakehouse.fact.ais_gap_fact
 )
-select u.*
-from unmatched_ends as u
-where not exists (select 1
-                  from staging_last as s
-                  where s.vessel_id = u.vessel_id
-                  and   s.end_date_id = u.end_date_id
-                  and   s.end_time_id = u.end_time_id)
-order by vessel_id
+select * from actual
+except all
+select * from expected
+order by vessel_id, start_date_id, start_time_id
 ;
 
 --------------------------------------------------------------------------------

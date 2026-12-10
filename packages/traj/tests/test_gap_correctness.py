@@ -12,9 +12,9 @@ start just after midnight.
 The gaps are checked against:
 - an independent construction in Python from the tracks,
 - the gaps in the lakehouse, including the keys of the tracks they join,
-- the gaps of loading the days one at a time, in any consecutive order,
-  through the staging table,
 - the gaps of the tracks in another row order.
+
+tests/test_gap_update.py loads the days one at a time, in any order.
 """
 
 import hashlib
@@ -27,12 +27,9 @@ from pathlib import Path
 
 import duckdb
 import pyarrow as pa
-import pyarrow.compute as pc
 import pytest
 
 from aau_ais_traj import transform_traj_to_gap
-from aau_ais_traj.gap_staging_table import StagingTable
-from tests.fakes import FakeConnection
 
 DATA = Path(__file__).parent / "data" / "gaps"
 DAYS = [20260310, 20260311, 20260312, 20260313]
@@ -157,26 +154,6 @@ def _expected_gaps(raw_tracks: list[dict]) -> dict[Key, dict]:
     return expected
 
 
-def _load_day_by_day(
-    tracks: pa.Table, order: list[int]
-) -> tuple[pa.Table, FakeConnection]:
-    """Creates the gaps one day at a time, as the gap load does."""
-    con = FakeConnection()
-    con.duckdb.register("no_tracks", tracks.slice(0, 0))
-    con.duckdb.execute(
-        "CREATE TABLE lakehouse.staging.cross_day_gap AS SELECT * FROM no_tracks"
-    )
-
-    gaps = []
-    for date_id in order:
-        data = tracks.filter(pc.equal(tracks["start_date_id"], pa.scalar(date_id)))
-        StagingTable(con).validate_date_id(date_id)  # type: ignore[arg-type]
-        merged = StagingTable(con).merge_into(data)  # type: ignore[arg-type]
-        gaps.append(transform_traj_to_gap.transform(merged))
-        StagingTable(con).expand(data)  # type: ignore[arg-type]
-    return pa.concat_tables(gaps, promote_options="permissive"), con
-
-
 def test_sample_data_matches_its_checksums():
     for line in (DATA / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split()
@@ -257,67 +234,6 @@ from read_parquet('{DATA / "gaps.parquet"}');
     for key, gap in expected.items():
         for column, value in gap.items():
             assert actual[key][column] == pytest.approx(value), (key, column)
-
-
-@pytest.mark.parametrize(
-    "order",
-    [
-        [20260310, 20260311, 20260312, 20260313],
-        [20260313, 20260312, 20260311, 20260310],
-        [20260311, 20260310, 20260312, 20260313],
-        [20260312, 20260313, 20260311, 20260310],
-        [20260311, 20260312, 20260310, 20260313],
-    ],
-    ids=lambda order: "-".join(str(d)[-2:] for d in order),
-)
-def test_loading_one_day_at_a_time_gives_the_same_gaps(
-    tracks: pa.Table, raw_tracks: list[dict], all_at_once: pa.Table, order: list[int]
-):
-    gaps, con = _load_day_by_day(tracks, order)
-
-    assert len(gaps) == len(all_at_once)
-    assert _gap_rows(gaps) == _gap_rows(all_at_once)
-
-    first_and_last = set()
-    vessels = defaultdict(list)
-    for t in raw_tracks:
-        vessels[t["vessel_id"]].append(
-            (
-                t["start_date_id"],
-                t["start_time_id"],
-                t["end_date_id"],
-                t["end_time_id"],
-                t["ais_traj_id"],
-                t["ais_stop_id"],
-            )
-        )
-    for vessel_id, spans in vessels.items():
-        first_and_last.add((vessel_id, *min(spans)))
-        first_and_last.add((vessel_id, *max(spans, key=lambda s: (s[2], s[3]))))
-    staging = con.duckdb.execute(
-        "SELECT vessel_id, start_date_id, start_time_id, end_date_id, end_time_id, "
-        "ais_traj_id, ais_stop_id FROM lakehouse.staging.cross_day_gap"
-    ).fetchall()
-    assert len(staging) == len(set(staging))
-    assert set(staging) == first_and_last
-
-
-def test_loading_a_day_twice_is_refused(tracks: pa.Table):
-    _, con = _load_day_by_day(tracks, [20260311, 20260312])
-
-    for date_id in [20260311, 20260312]:
-        with pytest.raises(ValueError, match="already loaded"):
-            StagingTable(con).validate_date_id(date_id)  # type: ignore[arg-type]
-
-
-def test_skipping_a_day_is_refused(tracks: pa.Table):
-    _, con = _load_day_by_day(tracks, [20260311])
-    data = tracks.filter(pc.equal(tracks["start_date_id"], pa.scalar(20260313)))
-
-    with pytest.raises(ValueError, match="not consecutive"):
-        StagingTable(con).validate_date_id(20260313)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="No consecutive dates"):
-        StagingTable(con).merge_into(data)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
