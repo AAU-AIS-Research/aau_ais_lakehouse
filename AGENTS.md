@@ -185,21 +185,25 @@ such as `dim.gap_imp_mv_dim` exist only in SQL migrations, not as Python classes
   `ais_obj_fact_load.sql.jinja2` template).
 - `transform_traj_to_gap.py` — derives gap rows from already-loaded traj/stop
   facts in an in-memory (spatial) DuckDB, using core `duckdb_macros` plus
-  `get_gap_type`/`get_gap_explanation` macros.
+  `get_gap_type`/`get_gap_explanation` macros. Gaps are per `vessel_id` and
+  carry the keys of the tracks they join (`start_traj_id`/`start_stop_id`,
+  `end_traj_id`/`end_stop_id`).
 - `extract_traj_to_gap.extract(con, date_id)` — reads one day's traj/stop
-  facts (by `start_date_id`) as the input of `transform_traj_to_gap`
+  facts (by `start_date_id`), with `vessel_id` and `ais_traj_id`/`ais_stop_id`,
+  as the input of `transform_traj_to_gap`
   (template `gap_extract.sql.jinja2`).
 - `gap_staging_table.StagingTable` — maintains `lakehouse.staging.cross_day_gap`:
-  the first and last track per `(mmsi, imo)` of the days gaps have been
+  the first and last track per `vessel_id` of the days gaps have been
   created for. Days must be loaded consecutively (the day before or after the
   loaded range, by `start_date_id`). `merge_into` adds the adjacent side to a
   day's data before the transform, `expand` updates the table after the load
   (DELETE + INSERT, so the migration's table definition is kept), and `rebuild`
   recreates it from the facts (template `gap_staging_rebuild.sql.jinja2`).
+  `merge_into` refuses rows without keys (staged before `v006`): rebuild.
 - `load_gap_fact.load(...)` — loads gaps into `lakehouse.fact.ais_gap_fact`
-  (`ais_gap_id` = max+row_number, via `ais_gap_fact_load.sql.jinja2`), resolving
-  start/end segment (`ais_traj_id`/`ais_stop_id`) and point ids by joining the
-  existing facts.
+  (`ais_gap_id` = max+row_number, via `ais_gap_fact_load.sql.jinja2`), with
+  the vessel and track keys from the transform (it raises unless each gap has
+  a `vessel_id` and exactly one start and one end track key).
 - `traj/utils.py` — `get_spatial_con()`, `is_traj_file()`, `TRAJ_FILE_COLUMNS`.
 - `traj/__init__.py` — `JINJA_ENV = Environment(loader=PackageLoader("aau_ais_traj"))`;
   templates live in `traj/templates/`.
@@ -249,7 +253,8 @@ Current pairs: `v001/u001` initial schema (dim tables + `ais_point_fact`,
 `dim.gap_type_dim`/`dim.gap_imp_mv_dim`, `v003/u003` `ais.stot`
 date/time-id → timestamp macro, `v004/u004` `dim.spatial_part_key_geom_dim`,
 `v005/u005` `dim.grid_type_dim` + `dim.grid_cell_dim` +
-`lakehouse.fact.ais_traj_grid_fact`.
+`lakehouse.fact.ais_traj_grid_fact`, `v006/u006` `vessel_id`/`ais_traj_id`/
+`ais_stop_id` columns of `lakehouse.staging.cross_day_gap`.
 
 The `v`/`u` prefixes are how the CLI selects which migrations to run
 (`file.name.startswith("v"/"u")`), so **naming matters** — keep the `v`/`u`

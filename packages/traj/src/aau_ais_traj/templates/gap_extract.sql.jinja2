@@ -1,6 +1,8 @@
--- Tracks (trajectories and stops) that start in the days [$1; $2]
+-- Tracks (trajectories and stops) that start in the days [$1; $2], with their
+-- keys: ais_traj_id for a trajectory, ais_stop_id for a stop.
 WITH traj_data AS (
     SELECT
+        ais_traj_id,
         vessel_id,
         transponder_type_id,
         vessel_type_id,
@@ -18,6 +20,7 @@ WITH traj_data AS (
     WHERE start_date_id BETWEEN $1 AND $2
 ), stop_data AS (
     SELECT
+        ais_stop_id,
         vessel_id,
         transponder_type_id,
         vessel_type_id,
@@ -43,6 +46,9 @@ WITH traj_data AS (
     FROM stop_data
 )
 SELECT
+    vessel_id,
+    ais_traj_id,
+    ais_stop_id,
     mmsi,
     imo,
     transponder_type,

@@ -4,6 +4,7 @@ that stands in for Hardcharger.
 """
 
 from datetime import date
+from itertools import count
 
 import pyarrow as pa
 import pytest
@@ -12,6 +13,9 @@ from aau_ais_traj.gap_staging_table import StagingTable
 from tests.fakes import FakeConnection as _Connection
 
 COLUMNS = [
+    "vessel_id",
+    "ais_traj_id",
+    "ais_stop_id",
     "mmsi",
     "imo",
     "transponder_type",
@@ -28,10 +32,16 @@ COLUMNS = [
 ]
 
 
-def _track(mmsi, start_date_id, start_time_id, end_date_id, end_time_id):
+_TRACK_IDS = count(1)
+
+
+def _track(vessel_id, start_date_id, start_time_id, end_date_id, end_time_id):
     return {
-        "mmsi": mmsi,
-        "imo": None,
+        "vessel_id": vessel_id,
+        "ais_traj_id": next(_TRACK_IDS),
+        "ais_stop_id": None,
+        "mmsi": 219000000,
+        "imo": None if vessel_id == 1 else vessel_id,
         "transponder_type": "class a",
         "vessel_type": "cargo",
         "alpha2": "DK",
@@ -50,7 +60,7 @@ def _table(tracks: list[dict]) -> pa.Table:
     schema = pa.schema(
         [
             (c, pa.uint32())
-            if c in COLUMNS[:2] or c.endswith("_id")
+            if c in ("mmsi", "imo") or c.endswith("_id")
             else (c, pa.string())
             for c in COLUMNS
         ]
@@ -60,7 +70,7 @@ def _table(tracks: list[dict]) -> pa.Table:
 
 def _staging_rows(con: _Connection) -> set[tuple]:
     rows = con.duckdb.execute(
-        "SELECT mmsi, start_date_id, start_time_id, end_date_id, end_time_id "
+        "SELECT vessel_id, start_date_id, start_time_id, end_date_id, end_time_id "
         "FROM lakehouse.staging.cross_day_gap"
     ).fetchall()
     return set(rows)
@@ -69,7 +79,8 @@ def _staging_rows(con: _Connection) -> set[tuple]:
 @pytest.fixture
 def con() -> _Connection:
     con = _Connection()
-    # The staging table after loading the days 20260102 and 20260103
+    # The staging table after loading the days 20260102 and 20260103. The two
+    # vessels share an mmsi.
     tracks = _table(
         [
             _track(1, 20260102, 10000, 20260102, 20000),  # first of vessel 1
@@ -100,7 +111,8 @@ def test_merge_into_next_day_uses_last_track_of_each_vessel(con: _Connection):
     merged = StagingTable(con).merge_into(data)  # type: ignore[arg-type]
 
     rows = {
-        (r["mmsi"], r["start_date_id"], r["start_time_id"]) for r in merged.to_pylist()
+        (r["vessel_id"], r["start_date_id"], r["start_time_id"])
+        for r in merged.to_pylist()
     }
     # The last track of vessel 1 is on 20260103, not the last track of 20260102
     assert rows == {
@@ -116,7 +128,8 @@ def test_merge_into_previous_day_uses_first_track_of_each_vessel(con: _Connectio
     merged = StagingTable(con).merge_into(data)  # type: ignore[arg-type]
 
     rows = {
-        (r["mmsi"], r["start_date_id"], r["start_time_id"]) for r in merged.to_pylist()
+        (r["vessel_id"], r["start_date_id"], r["start_time_id"])
+        for r in merged.to_pylist()
     }
     assert rows == {
         (1, 20260102, 10000),
@@ -169,6 +182,17 @@ def test_validate_date_id_rejects_other_days(
 ):
     with pytest.raises(ValueError, match=message):
         StagingTable(con).validate_date_id(date_id)  # type: ignore[arg-type]
+
+
+def test_merge_into_rejects_tracks_staged_without_keys(con: _Connection):
+    con.duckdb.execute(
+        "UPDATE lakehouse.staging.cross_day_gap SET ais_traj_id = NULL "
+        "WHERE vessel_id = 2"
+    )
+    data = _table([_track(1, 20260104, 30000, 20260104, 40000)])
+
+    with pytest.raises(ValueError, match="rebuild the staging table"):
+        StagingTable(con).merge_into(data)  # type: ignore[arg-type]
 
 
 def test_merge_into_rejects_a_day_that_is_not_consecutive(con: _Connection):

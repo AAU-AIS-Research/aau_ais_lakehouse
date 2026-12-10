@@ -14,6 +14,9 @@ logger = logging.getLogger(__name__)
 FIRST_TRACK_ORDER = "start_date_id ASC, start_time_id ASC"
 LAST_TRACK_ORDER = "end_date_id DESC, end_time_id DESC"
 STAGING_COLUMNS = [
+    "vessel_id",
+    "ais_traj_id",
+    "ais_stop_id",
     "mmsi",
     "imo",
     "transponder_type",
@@ -146,6 +149,25 @@ class StagingTable:
                 f"{date_obj} is already loaded, loaded interval: [{self.min_date}; {self.max_date}]"
             )
 
+    def validate_keys(self) -> None:
+        """
+        Raises if a track in the staging table has no vessel_id or no track
+        key: rows staged before the keys were added. Rebuild the table.
+        """
+        q = f"""
+select count(*)
+from {self.qualified_table_name}
+where vessel_id is null
+    or (ais_traj_id is null) = (ais_stop_id is null);
+"""
+        with self.__con.cursor() as curs:
+            missing = curs.execute(q).fetchall()[0][0]
+        if missing:
+            raise ValueError(
+                f"{missing} tracks in {self.qualified_table_name} have no vessel_id or no "
+                "single track key: rebuild the staging table"
+            )
+
     def merge_into(self, data: Table) -> Table:
         """
         Merges the consecutive side of the staging table into the data source
@@ -158,6 +180,7 @@ class StagingTable:
         self.validate_data(data)
         min_src_datetime, max_src_datetime = self.__get_temporal_extent(data)
 
+        self.validate_keys()
         if min_src_datetime < self.min_datetime:
             order = FIRST_TRACK_ORDER
         elif max_src_datetime > self.max_datetime:
@@ -170,7 +193,7 @@ SELECT *
 FROM {self.qualified_table_name}
 QUALIFY
     row_number() OVER (
-        PARTITION BY mmsi, imo
+        PARTITION BY vessel_id
         ORDER BY {order}
     ) = 1
 """
@@ -204,9 +227,9 @@ WITH all_data AS (
 SELECT *
 FROM all_data
 QUALIFY
-    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {FIRST_TRACK_ORDER}) = 1
+    row_number() OVER (PARTITION BY vessel_id ORDER BY {FIRST_TRACK_ORDER}) = 1
     OR
-    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {LAST_TRACK_ORDER}) = 1;
+    row_number() OVER (PARTITION BY vessel_id ORDER BY {LAST_TRACK_ORDER}) = 1;
 """
             new_staging_table = duckdb.query(q).to_arrow_table()
             self.__replace_content(curs, new_staging_table)

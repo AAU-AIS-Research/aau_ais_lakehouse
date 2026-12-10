@@ -13,6 +13,9 @@
 --    first stop/traj of the vessel. That stop/traj is in the staging table.
 -- 8. Per vessel: The stop.vte and traj.vte must be in a gap.vts except for the
 --    last stop/traj of the vessel. That stop/traj is in the staging table.
+-- 9. The track keys of a gap (start_traj_id/start_stop_id, end_traj_id/end_stop_id)
+--    point to the tracks of the same vessel that end where the gap starts and
+--    start where the gap ends.
 --
 -- Checks 4, 5, 7 and 8 only look at the stops/trajs in the days that gaps have
 -- been loaded for: [min(staging.start_date_id); max(staging.start_date_id)].
@@ -177,9 +180,9 @@ with loaded as (
     from lakehouse.fact.ais_stop_fact, loaded
     where start_date_id between min_date_id and max_date_id
 ), staging_first as (
-    select mmsi, imo, start_date_id, start_time_id
+    select vessel_id, start_date_id, start_time_id
     from lakehouse.staging.cross_day_gap
-    qualify row_number() over (partition by mmsi, imo order by start_date_id asc, start_time_id asc) = 1
+    qualify row_number() over (partition by vessel_id order by start_date_id asc, start_time_id asc) = 1
 ), unmatched_starts as (
     select vessel_id, start_date_id, start_time_id
     from tracks
@@ -189,11 +192,9 @@ with loaded as (
 )
 select u.*
 from unmatched_starts as u
-    inner join dim.vessel_dim as v using (vessel_id)
 where not exists (select 1
                   from staging_first as s
-                  where s.mmsi = v.mmsi
-                  and   s.imo is not distinct from v.imo
+                  where s.vessel_id = u.vessel_id
                   and   s.start_date_id = u.start_date_id
                   and   s.start_time_id = u.start_time_id)
 order by vessel_id
@@ -234,9 +235,9 @@ with loaded as (
     from lakehouse.fact.ais_stop_fact, loaded
     where start_date_id between min_date_id and max_date_id
 ), staging_last as (
-    select mmsi, imo, end_date_id, end_time_id
+    select vessel_id, end_date_id, end_time_id
     from lakehouse.staging.cross_day_gap
-    qualify row_number() over (partition by mmsi, imo order by end_date_id desc, end_time_id desc) = 1
+    qualify row_number() over (partition by vessel_id order by end_date_id desc, end_time_id desc) = 1
 ), unmatched_ends as (
     select vessel_id, end_date_id, end_time_id
     from tracks
@@ -246,11 +247,9 @@ with loaded as (
 )
 select u.*
 from unmatched_ends as u
-    inner join dim.vessel_dim as v using (vessel_id)
 where not exists (select 1
                   from staging_last as s
-                  where s.mmsi = v.mmsi
-                  and   s.imo is not distinct from v.imo
+                  where s.vessel_id = u.vessel_id
                   and   s.end_date_id = u.end_date_id
                   and   s.end_time_id = u.end_time_id)
 order by vessel_id
@@ -382,4 +381,25 @@ where short_name in ('st', 'ts')
   and meters < 50
 and start_date_id = end_date_id
 and vessel_type = 'fishing'
+;
+
+--------------------------------------------------------------------------------
+-- The track keys of a gap point to exactly one track on each side: a track of
+-- the same vessel that ends where the gap starts, and one that starts where it
+-- ends.
+-- The query below must return zero rows.
+--------------------------------------------------------------------------------
+select g.ais_gap_id, g.vessel_id
+from lakehouse.fact.ais_gap_fact as g
+    left join lakehouse.fact.ais_traj_fact as st on st.ais_traj_id = g.start_traj_id
+    left join lakehouse.fact.ais_stop_fact as ss on ss.ais_stop_id = g.start_stop_id
+    left join lakehouse.fact.ais_traj_fact as et on et.ais_traj_id = g.end_traj_id
+    left join lakehouse.fact.ais_stop_fact as es on es.ais_stop_id = g.end_stop_id
+where (g.start_traj_id is null) = (g.start_stop_id is null)
+    or (g.end_traj_id is null) = (g.end_stop_id is null)
+    or (coalesce(st.vessel_id, ss.vessel_id), coalesce(st.end_date_id, ss.end_date_id), coalesce(st.end_time_id, ss.end_time_id))
+        is distinct from (g.vessel_id, g.start_date_id, g.start_time_id)
+    or (coalesce(et.vessel_id, es.vessel_id), coalesce(et.start_date_id, es.start_date_id), coalesce(et.start_time_id, es.start_time_id))
+        is distinct from (g.vessel_id, g.end_date_id, g.end_time_id)
+order by g.vessel_id
 ;

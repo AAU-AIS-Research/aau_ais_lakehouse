@@ -11,7 +11,7 @@ start just after midnight.
 
 The gaps are checked against:
 - an independent construction in Python from the tracks,
-- the gaps in the lakehouse,
+- the gaps in the lakehouse, including the keys of the tracks they join,
 - the gaps of loading the days one at a time, in any consecutive order,
   through the staging table,
 - the gaps of the tracks in another row order.
@@ -42,9 +42,9 @@ GAP_TYPES = {
     ("stationary", "in motion"): "st",
     ("stationary", "stationary"): "ss",
 }
-KEY = ["mmsi", "imo", "start_date_id", "start_time_id", "end_date_id", "end_time_id"]
+KEY = ["vessel_id", "start_date_id", "start_time_id", "end_date_id", "end_time_id"]
 
-Key = tuple[int, int | None, int, int, int, int]
+Key = tuple[int, int, int, int, int]
 
 
 def _spatial_con() -> duckdb.DuckDBPyConnection:
@@ -100,7 +100,8 @@ def _gap_rows(gaps: pa.Table) -> dict[Key, dict]:
             con.query(
                 """
 select
-    mmsi, imo, start_date_id, start_time_id, end_date_id, end_time_id,
+    vessel_id, start_date_id, start_time_id, end_date_id, end_time_id,
+    start_traj_id, start_stop_id, end_traj_id, end_stop_id,
     gap_type,
     state_change,
     seconds::bigint                         as seconds,
@@ -120,13 +121,13 @@ from gaps;
 
 
 def _expected_gaps(raw_tracks: list[dict]) -> dict[Key, dict]:
-    """The gaps between consecutive tracks per (mmsi, imo), built in Python."""
+    """The gaps between consecutive tracks per vessel, built in Python."""
     vessels = defaultdict(list)
     for track in raw_tracks:
-        vessels[(track["mmsi"], track["imo"])].append(track)
+        vessels[track["vessel_id"]].append(track)
 
     expected = {}
-    for (mmsi, imo), vessel_tracks in vessels.items():
+    for vessel_id, vessel_tracks in vessels.items():
         vessel_tracks.sort(
             key=lambda t: (
                 _timestamp(t["start_date_id"], t["start_time_id"]),
@@ -137,14 +138,17 @@ def _expected_gaps(raw_tracks: list[dict]) -> dict[Key, dict]:
             start = _timestamp(prev["end_date_id"], prev["end_time_id"])
             end = _timestamp(next["start_date_id"], next["start_time_id"])
             key = (
-                mmsi,
-                imo,
+                vessel_id,
                 prev["end_date_id"],
                 prev["end_time_id"],
                 next["start_date_id"],
                 next["start_time_id"],
             )
             expected[key] = {
+                "start_traj_id": prev["ais_traj_id"],
+                "start_stop_id": prev["ais_stop_id"],
+                "end_traj_id": next["ais_traj_id"],
+                "end_stop_id": next["ais_stop_id"],
                 "gap_type": GAP_TYPES[(prev["type"], next["type"])],
                 "seconds": int((end - start).total_seconds()),
                 "start_xy": list(_point(prev["end_point"])),
@@ -181,14 +185,17 @@ def test_sample_data_matches_its_checksums():
 
 
 def test_sample_covers_the_cases(raw_tracks: list[dict]):
-    vessels = {(t["mmsi"], t["imo"]) for t in raw_tracks}
+    vessels = {(t["vessel_id"], t["mmsi"], t["imo"]) for t in raw_tracks}
+    assert len({v for v, _, _ in vessels}) == len(vessels), (
+        "a vessel_id is one (mmsi, imo)"
+    )
     mmsis = defaultdict(set)
-    for mmsi, imo in vessels:
+    for _, mmsi, imo in vessels:
         mmsis[mmsi].add(imo)
 
     assert {t["start_date_id"] for t in raw_tracks} == set(DAYS)
     assert {t["type"] for t in raw_tracks} == {"in motion", "stationary"}
-    assert any(imo is None for _, imo in vessels)
+    assert any(imo is None for _, _, imo in vessels)
     assert any(None in imos and len(imos) > 1 for imos in mmsis.values())
     assert any(t["start_time_id"] < 100 for t in raw_tracks)
 
@@ -211,7 +218,7 @@ def test_gaps_and_tracks_form_one_chain_per_vessel(
     """Per vessel: track, gap, track, ..., track, each starting where the last ends."""
     items = defaultdict(list)
     for t in raw_tracks:
-        items[(t["mmsi"], t["imo"])].append(
+        items[t["vessel_id"]].append(
             (
                 _timestamp(t["start_date_id"], t["start_time_id"]),
                 _timestamp(t["end_date_id"], t["end_time_id"]),
@@ -219,7 +226,7 @@ def test_gaps_and_tracks_form_one_chain_per_vessel(
             )
         )
     for g in all_at_once.to_pylist():
-        items[(g["mmsi"], g["imo"])].append((g["start_ts"], g["end_ts"], "gap"))
+        items[g["vessel_id"]].append((g["start_ts"], g["end_ts"], "gap"))
 
     for vessel, chain in items.items():
         chain.sort()
@@ -274,15 +281,22 @@ def test_loading_one_day_at_a_time_gives_the_same_gaps(
     first_and_last = set()
     vessels = defaultdict(list)
     for t in raw_tracks:
-        vessels[(t["mmsi"], t["imo"])].append(
-            (t["start_date_id"], t["start_time_id"], t["end_date_id"], t["end_time_id"])
+        vessels[t["vessel_id"]].append(
+            (
+                t["start_date_id"],
+                t["start_time_id"],
+                t["end_date_id"],
+                t["end_time_id"],
+                t["ais_traj_id"],
+                t["ais_stop_id"],
+            )
         )
-    for (mmsi, imo), spans in vessels.items():
-        first_and_last.add((mmsi, imo, *min(spans)))
-        first_and_last.add((mmsi, imo, *max(spans, key=lambda s: (s[2], s[3]))))
+    for vessel_id, spans in vessels.items():
+        first_and_last.add((vessel_id, *min(spans)))
+        first_and_last.add((vessel_id, *max(spans, key=lambda s: (s[2], s[3]))))
     staging = con.duckdb.execute(
-        "SELECT mmsi, imo, start_date_id, start_time_id, end_date_id, end_time_id "
-        "FROM lakehouse.staging.cross_day_gap"
+        "SELECT vessel_id, start_date_id, start_time_id, end_date_id, end_time_id, "
+        "ais_traj_id, ais_stop_id FROM lakehouse.staging.cross_day_gap"
     ).fetchall()
     assert len(staging) == len(set(staging))
     assert set(staging) == first_and_last

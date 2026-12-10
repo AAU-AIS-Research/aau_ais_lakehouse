@@ -16,6 +16,8 @@ import duckdb
 from aau_ais_core.settings import HardchargerConnectionSettings
 from pydantic import SecretStr
 
+from aau_ais_traj import JINJA_ENV
+
 OUT = Path(sys.argv[1])
 MIN_DATE_ID, MAX_DATE_ID = 20260310, 20260313
 # fmt: off
@@ -42,41 +44,19 @@ def settings() -> HardchargerConnectionSettings:
     )
 
 
-TRACKS = """
-WITH traj_data AS (
-    SELECT vessel_id, transponder_type_id, vessel_type_id, state_change_id, alpha2,
-        start_date_id, end_date_id, start_time_id, end_time_id, 'in motion' AS type,
-        start_point, end_point
-    FROM lakehouse.fact.ais_traj_fact
-        INNER JOIN dim.traj_geom_dim USING (geom_id)
-    WHERE start_date_id BETWEEN $1 AND $2 AND list_contains($3, vessel_id)
-), stop_data AS (
-    SELECT vessel_id, transponder_type_id, vessel_type_id, state_change_id, alpha2,
-        start_date_id, end_date_id, start_time_id, end_time_id, 'stationary' AS type,
-        start_point, end_point
-    FROM lakehouse.fact.ais_stop_fact
-        INNER JOIN dim.stop_geom_dim USING (geom_id)
-    WHERE start_date_id BETWEEN $1 AND $2 AND list_contains($3, vessel_id)
-), combined AS (
-    SELECT * FROM traj_data UNION BY NAME SELECT * FROM stop_data
-)
-SELECT
-    mmsi, imo, transponder_type, vessel_type, alpha2,
-    start_date_id, end_date_id, start_time_id, end_time_id,
-    type, state_change,
-    ST_AsWKB(start_point) AS start_point,
-    ST_AsWKB(end_point) AS end_point
-FROM combined
-    INNER JOIN dim.vessel_dim               USING (vessel_id)
-    INNER JOIN dim.transponder_type_dim     USING (transponder_type_id)
-    INNER JOIN dim.vessel_type_dim          USING (vessel_type_id)
-    INNER JOIN dim.traj_state_change_dim    USING (state_change_id)
-ORDER BY mmsi, imo NULLS FIRST, start_date_id, start_time_id
+TRACKS = f"""
+SELECT * REPLACE (ST_AsWKB(start_point) AS start_point, ST_AsWKB(end_point) AS end_point)
+FROM (
+{JINJA_ENV.get_template("gap_extract.sql.jinja2").render()}
+) AS tracks
+WHERE list_contains($3, vessel_id)
+ORDER BY vessel_id, start_date_id, start_time_id
 """
 
 GAPS = """
 SELECT
-    mmsi, imo,
+    vessel_id, mmsi, imo,
+    start_traj_id, start_stop_id, end_traj_id, end_stop_id,
     start_date_id, start_time_id, end_date_id, end_time_id,
     short_name AS gap_type,
     state_change,
@@ -87,7 +67,7 @@ FROM lakehouse.fact.ais_gap_fact
     INNER JOIN dim.gap_type_dim          USING (gap_type_id)
     INNER JOIN dim.traj_state_change_dim USING (state_change_id)
 WHERE start_date_id >= $1 AND end_date_id <= $2 AND list_contains($3, vessel_id)
-ORDER BY mmsi, imo NULLS FIRST, start_date_id, start_time_id
+ORDER BY vessel_id, start_date_id, start_time_id
 """
 
 

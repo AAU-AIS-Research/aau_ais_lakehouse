@@ -12,18 +12,30 @@ def _tracks(rows: list[tuple[int, int, int, int, int, str]]) -> pa.Table:
     con.execute(
         """
 create table tracks (
-    mmsi uinteger, imo uinteger, transponder_type varchar, vessel_type varchar,
+    vessel_id uinteger, ais_traj_id uinteger, ais_stop_id uinteger, mmsi uinteger, imo uinteger, transponder_type varchar, vessel_type varchar,
     alpha2 varchar, start_date_id uinteger, end_date_id uinteger,
     start_time_id uinteger, end_time_id uinteger, type varchar,
     state_change varchar, start_point geometry, end_point geometry
 );
 """
     )
-    for mmsi, start_date_id, start_time_id, end_date_id, end_time_id, type in rows:
+    for track_id, row in enumerate(rows, start=1):
+        vessel_id, start_date_id, start_time_id, end_date_id, end_time_id, type = row
+        traj_id = track_id if type == "in motion" else None
+        stop_id = None if type == "in motion" else track_id
         con.execute(
-            "insert into tracks values (?, null, 'class a', 'cargo', 'DK', ?, ?, ?, ?, ?, "
-            "'initial', ST_Point(10, 56), ST_Point(10.1, 56.1));",
-            [mmsi, start_date_id, end_date_id, start_time_id, end_time_id, type],
+            "insert into tracks values (?, ?, ?, 219000000, null, 'class a', 'cargo', 'DK', "
+            "?, ?, ?, ?, ?, 'initial', ST_Point(10, 56), ST_Point(10.1, 56.1));",
+            [
+                vessel_id,
+                traj_id,
+                stop_id,
+                start_date_id,
+                end_date_id,
+                start_time_id,
+                end_time_id,
+                type,
+            ],
         )
     return con.query("select * from tracks").to_arrow_table()
 
@@ -50,6 +62,60 @@ def test_gaps_between_consecutive_tracks():
     )
 
     assert _spans(gaps) == [(20000, 30000, "ts"), (40000, 50000, "st")]
+
+
+def test_gaps_reference_their_tracks_by_key():
+    gaps = transform_traj_to_gap.transform(
+        _tracks(
+            [
+                (1, 20260101, 10000, 20260101, 20000, "in motion"),
+                (1, 20260101, 30000, 20260101, 40000, "stationary"),
+                (1, 20260101, 50000, 20260101, 60000, "in motion"),
+            ]
+        )
+    )
+
+    keys = gaps.select(
+        ["vessel_id", "start_traj_id", "start_stop_id", "end_traj_id", "end_stop_id"]
+    ).to_pylist()
+    assert sorted(keys, key=lambda k: k["start_traj_id"] or k["start_stop_id"]) == [
+        {
+            "vessel_id": 1,
+            "start_traj_id": 1,
+            "start_stop_id": None,
+            "end_traj_id": None,
+            "end_stop_id": 2,
+        },
+        {
+            "vessel_id": 1,
+            "start_traj_id": None,
+            "start_stop_id": 2,
+            "end_traj_id": 3,
+            "end_stop_id": None,
+        },
+    ]
+
+
+def test_vessels_that_share_an_mmsi_get_separate_gaps():
+    gaps = transform_traj_to_gap.transform(
+        _tracks(
+            [
+                (1, 20260101, 10000, 20260101, 20000, "in motion"),
+                (2, 20260101, 30000, 20260101, 40000, "in motion"),
+                (1, 20260101, 50000, 20260101, 60000, "in motion"),
+                (2, 20260101, 70000, 20260101, 80000, "in motion"),
+            ]
+        )
+    )
+
+    actual = sorted(
+        zip(
+            gaps["vessel_id"].to_pylist(),
+            gaps["start_time_id"].to_pylist(),
+            gaps["end_time_id"].to_pylist(),
+        )
+    )
+    assert actual == [(1, 20000, 50000), (2, 40000, 70000)]
 
 
 def test_overlapping_tracks_do_not_create_gaps():

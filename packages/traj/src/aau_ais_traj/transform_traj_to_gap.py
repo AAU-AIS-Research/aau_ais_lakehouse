@@ -72,8 +72,13 @@ def __generate_vessel_track_gaps(con: DuckDBPyConnection) -> Table:
     q = """
 with gap as (
     select 
+        vessel_id,
         mmsi,
         imo,
+        lag(ais_traj_id) over w as start_traj_id,
+        lag(ais_stop_id) over w as start_stop_id,
+        ais_traj_id             as end_traj_id,
+        ais_stop_id             as end_stop_id,
         transponder_type,
         vessel_type,
         alpha2,
@@ -90,7 +95,7 @@ with gap as (
         state_change
     from tracks
     where type != 'outlier'
-    window w as (partition by mmsi, imo order by start_ts, end_ts desc)
+    window w as (partition by vessel_id order by start_ts, end_ts desc)
     order by start_ts, end_ts
 )
 select

@@ -2,7 +2,6 @@ import logging
 
 import duckdb
 import pyarrow as pa
-import pyarrow.compute as pc
 from aau_ais_schema import IngestionContext
 from aau_ais_schema.dim import (
     DateDim,
@@ -22,118 +21,19 @@ from aau_ais_traj import JINJA_ENV
 logger = logging.getLogger(__name__)
 
 
-def __get_traj_keys(dst_con: Connection, src: Table):
-    with dst_con.cursor() as curs:
-        abv = src.select(
-            [
-                "start_date_id",
-                "start_time_id",
-                "end_date_id",
-                "end_time_id",
-                "mmsi",
-                "imo",
-                "start_type",
-                "end_type",
-            ]
-        )
-        curs.adbc_ingest("vessel_id_merge_test", abv, "replace", temporary=True)
-
-        q = """
-    with traj as (
-        select
-            ais_traj_id,
-            vessel_id,
-            mmsi,
-            imo,
-            start_date_id,
-            end_date_id,
-            start_time_id,
-            end_time_id
-        from lakehouse.fact.ais_traj_fact
-        inner join dim.vessel_dim using (vessel_id)
-        where start_date_id between $1 and $2
-            and end_date_id between $1 and $2
-    ), stop as (
-        select
-            ais_stop_id,
-            vessel_id,
-            mmsi,
-            imo,
-            start_date_id,
-            end_date_id,
-            start_time_id,
-            end_time_id
-        from lakehouse.fact.ais_stop_fact
-        inner join dim.vessel_dim using (vessel_id)
-        where start_date_id between $1 and $2
-            and end_date_id between $1 and $2
-    )
-    select 
-        src.start_date_id,
-        src.start_time_id,
-        src.end_date_id,
-        src.end_time_id,
-        src.mmsi,
-        src.imo,
-        coalesce(
-            start_traj.vessel_id,
-            start_stop.vessel_id
-        )                           as vessel_id,
-        start_traj.ais_traj_id      as start_traj_id,
-        start_stop.ais_stop_id      as start_stop_id,
-        end_traj.ais_traj_id        as end_traj_id,
-        end_stop.ais_stop_id        as end_stop_id
-    from vessel_id_merge_test as src
-    left outer join traj as start_traj 
-        on src.start_type = 'in motion'
-        and src.mmsi = start_traj.mmsi
-        and src.imo is not distinct from start_traj.imo
-        and src.start_date_id = start_traj.end_date_id
-        and src.start_time_id = start_traj.end_time_id
-    left outer join stop as start_stop
-        on src.start_type = 'stationary'
-        and src.mmsi = start_stop.mmsi
-        and src.imo is not distinct from start_stop.imo
-        and src.start_date_id = start_stop.end_date_id
-        and src.start_time_id = start_stop.end_time_id
-    left outer join traj as end_traj 
-        on src.end_type = 'in motion'
-        and src.mmsi = end_traj.mmsi
-        and src.imo is not distinct from end_traj.imo
-        and src.end_date_id = end_traj.start_date_id
-        and src.end_time_id = end_traj.start_time_id
-    left outer join stop as end_stop
-        on src.end_type = 'stationary'
-        and src.mmsi = end_stop.mmsi
-        and src.imo is not distinct from end_stop.imo
-        and src.end_date_id = end_stop.start_date_id
-        and src.end_time_id = end_stop.start_time_id;
-"""
-        return curs.execute(
-            q, parameters=[pc.min(src["start_date_id"]), pc.max(src["end_date_id"])]
-        ).fetch_arrow_table()
-
-
-def __join_traj_keys(dst_con: Connection, tbl: Table) -> Table:
-    traj_table = __get_traj_keys(dst_con, tbl)  # noqa: F841 - Used in the query below
+def __validate_keys(tbl: Table) -> None:
     q = """
-select
-    tbl.*,
-    traj_table.vessel_id,
-    traj_table.start_traj_id,
-    traj_table.start_stop_id,
-    traj_table.end_traj_id,
-    traj_table.end_stop_id
+select count(*)
 from tbl
-    inner join traj_table
-        on tbl.start_date_id = traj_table.start_date_id
-        and tbl.start_time_id = traj_table.start_time_id
-        and tbl.end_date_id = traj_table.end_date_id
-        and tbl.end_time_id = traj_table.end_time_id
-        and tbl.mmsi = traj_table.mmsi
-        and tbl.imo is not distinct from traj_table.imo;
+where vessel_id is null
+    or (start_traj_id is null) = (start_stop_id is null)
+    or (end_traj_id is null) = (end_stop_id is null);
 """
-    return duckdb.query(q).to_arrow_table()
+    invalid = duckdb.query(q).fetchall()[0][0]
+    if invalid:
+        raise ValueError(
+            f"{invalid} gaps have no vessel_id, or not exactly one start and one end track key"
+        )
 
 
 def __get_max_fact_id(dst_con: Connection) -> int:
@@ -189,6 +89,7 @@ def __load_fact(dst_con: Connection, src: Table, load_id: int) -> None:
 
 
 def load(ctx: IngestionContext, tbl: Table):
+    __validate_keys(tbl)
     start_tbl_length = len(tbl)
     tbl = __append_src(ctx.connection, tbl, ctx.id)
 
@@ -204,7 +105,6 @@ def load(ctx: IngestionContext, tbl: Table):
     time_dim.load(tbl, name_map={"time_id": "start_time_id"})
     time_dim.load(tbl, name_map={"time_id": "end_time_id"})
 
-    tbl = __join_traj_keys(ctx.connection, tbl)
     tbl = TransponderTypeDim(ctx.connection).load(tbl)
     tbl = VesselTypeDim(ctx.connection).load(tbl)
     tbl = TrajStateChangeDim(ctx.connection).load(tbl)  # what if midnight

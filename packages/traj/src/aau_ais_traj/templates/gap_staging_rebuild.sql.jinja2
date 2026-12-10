@@ -6,6 +6,6 @@ FROM (
 {% include "gap_extract.sql.jinja2" %}
 ) AS tracks
 QUALIFY
-    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {{ first_track_order }}) = 1
+    row_number() OVER (PARTITION BY vessel_id ORDER BY {{ first_track_order }}) = 1
     OR
-    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {{ last_track_order }}) = 1
+    row_number() OVER (PARTITION BY vessel_id ORDER BY {{ last_track_order }}) = 1
