@@ -104,6 +104,7 @@ def __load_fact(dst_con: Connection, src: Table, load_id: int) -> None:
         duckdb.connect() as src_con,
         src_con.begin(),
     ):
+        src_con.install_extension("spatial")
         src_con.load_extension("spatial")
 
         temp = JINJA_ENV.get_template("ais_gap_fact_load.sql.jinja2")

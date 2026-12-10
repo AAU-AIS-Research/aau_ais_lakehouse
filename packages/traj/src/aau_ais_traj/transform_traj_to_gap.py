@@ -38,6 +38,7 @@ create or replace macro get_gap_type(traj_type_1, traj_type_2) as
 
 def __setup_connection() -> DuckDBPyConnection:
     con = duckdb.connect()
+    con.install_extension("spatial")
     con.load_extension("spatial")
     duckdb_macros.create_temporal_id_to_timestamp(con)
     __create_get_gap_type(con)

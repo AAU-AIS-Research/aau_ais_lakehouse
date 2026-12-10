@@ -19,7 +19,7 @@ import pyarrow as pa
 import pytest
 from aau_ais_schema.exceptions import LoadError
 
-from aau_ais_traj import gap_update, load_gap_fact
+from aau_ais_traj import gap_update, load_gap_fact, transform_traj_to_gap
 from tests.fakes import FakeLakehouse, fake_load
 
 DATA = Path(__file__).parent / "data" / "gaps"
@@ -329,6 +329,23 @@ def test_an_update_that_fails_after_the_ingest_is_repaired_by_the_next(
     assert gap_update.pending_days(lakehouse) == [20260311]  # type: ignore[arg-type]
     gaps = _actual(lakehouse)
     assert len(gaps) > len(set(gaps)), "the gaps of the failed update are kept"
+    _update_pending(lakehouse)
+
+
+def test_an_update_that_fails_before_the_ingest_reports_its_error(
+    lakehouse: FakeLakehouse, monkeypatch: pytest.MonkeyPatch
+):
+    lakehouse.load_tracks(20260310)
+
+    def fail(*_, **__):
+        raise RuntimeError("no spatial extension")
+
+    with monkeypatch.context() as m:
+        m.setattr(transform_traj_to_gap, "transform", fail)
+        with pytest.raises(RuntimeError, match="no spatial extension"):
+            gap_update.update_day(lakehouse, 20260310, load=fake_load)  # type: ignore[arg-type]
+
+    assert gap_update.pending_days(lakehouse) == [20260310]  # type: ignore[arg-type]
     _update_pending(lakehouse)
 
 
