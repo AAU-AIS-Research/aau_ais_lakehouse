@@ -1,0 +1,63 @@
+-- Tracks (trajectories and stops) that start in the days [$1; $2]
+WITH traj_data AS (
+    SELECT
+        vessel_id,
+        transponder_type_id,
+        vessel_type_id,
+        state_change_id,
+        alpha2,
+        start_date_id,
+        end_date_id,
+        start_time_id,
+        end_time_id,
+        'in motion' AS type,
+        start_point,
+        end_point
+    FROM lakehouse.fact.ais_traj_fact
+        INNER JOIN dim.traj_geom_dim USING (geom_id)
+    WHERE start_date_id BETWEEN $1 AND $2
+), stop_data AS (
+    SELECT
+        vessel_id,
+        transponder_type_id,
+        vessel_type_id,
+        state_change_id,
+        alpha2,
+        start_date_id,
+        end_date_id,
+        start_time_id,
+        end_time_id,
+        'stationary' AS type,
+        start_point,
+        end_point
+    FROM lakehouse.fact.ais_stop_fact
+        INNER JOIN dim.stop_geom_dim USING (geom_id)
+    WHERE start_date_id BETWEEN $1 AND $2
+), combined AS (
+    SELECT *
+    FROM traj_data
+
+    UNION BY NAME
+
+    SELECT *
+    FROM stop_data
+)
+SELECT
+    mmsi,
+    imo,
+    transponder_type,
+    vessel_type,
+    alpha2,
+    start_date_id,
+    end_date_id,
+    start_time_id,
+    end_time_id,
+    type,
+    state_change,
+    start_point,
+    end_point
+FROM combined
+    INNER JOIN dim.vessel_dim               USING (vessel_id)
+    INNER JOIN dim.transponder_type_dim     USING (transponder_type_id)
+    INNER JOIN dim.vessel_type_dim          USING (vessel_type_id)
+    INNER JOIN dim.traj_state_change_dim    USING (state_change_id)

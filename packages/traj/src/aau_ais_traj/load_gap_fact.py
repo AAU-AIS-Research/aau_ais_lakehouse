@@ -31,6 +31,7 @@ def __get_traj_keys(dst_con: Connection, src: Table):
                 "end_date_id",
                 "end_time_id",
                 "mmsi",
+                "imo",
                 "start_type",
                 "end_type",
             ]
@@ -43,6 +44,7 @@ def __get_traj_keys(dst_con: Connection, src: Table):
             ais_traj_id,
             vessel_id,
             mmsi,
+            imo,
             start_date_id,
             end_date_id,
             start_time_id,
@@ -56,6 +58,7 @@ def __get_traj_keys(dst_con: Connection, src: Table):
             ais_stop_id,
             vessel_id,
             mmsi,
+            imo,
             start_date_id,
             end_date_id,
             start_time_id,
@@ -71,6 +74,7 @@ def __get_traj_keys(dst_con: Connection, src: Table):
         src.end_date_id,
         src.end_time_id,
         src.mmsi,
+        src.imo,
         coalesce(
             start_traj.vessel_id,
             start_stop.vessel_id
@@ -83,21 +87,25 @@ def __get_traj_keys(dst_con: Connection, src: Table):
     left outer join traj as start_traj 
         on src.start_type = 'in motion'
         and src.mmsi = start_traj.mmsi
+        and src.imo is not distinct from start_traj.imo
         and src.start_date_id = start_traj.end_date_id
         and src.start_time_id = start_traj.end_time_id
     left outer join stop as start_stop
         on src.start_type = 'stationary'
         and src.mmsi = start_stop.mmsi
+        and src.imo is not distinct from start_stop.imo
         and src.start_date_id = start_stop.end_date_id
         and src.start_time_id = start_stop.end_time_id
     left outer join traj as end_traj 
         on src.end_type = 'in motion'
         and src.mmsi = end_traj.mmsi
+        and src.imo is not distinct from end_traj.imo
         and src.end_date_id = end_traj.start_date_id
         and src.end_time_id = end_traj.start_time_id
     left outer join stop as end_stop
         on src.end_type = 'stationary'
         and src.mmsi = end_stop.mmsi
+        and src.imo is not distinct from end_stop.imo
         and src.end_date_id = end_stop.start_date_id
         and src.end_time_id = end_stop.start_time_id;
 """
@@ -109,9 +117,21 @@ def __get_traj_keys(dst_con: Connection, src: Table):
 def __join_traj_keys(dst_con: Connection, tbl: Table) -> Table:
     traj_table = __get_traj_keys(dst_con, tbl)  # noqa: F841 - Used in the query below
     q = """
-select *
+select
+    tbl.*,
+    traj_table.vessel_id,
+    traj_table.start_traj_id,
+    traj_table.start_stop_id,
+    traj_table.end_traj_id,
+    traj_table.end_stop_id
 from tbl
-    inner join traj_table using (start_date_id, start_time_id, end_date_id, end_time_id, mmsi);
+    inner join traj_table
+        on tbl.start_date_id = traj_table.start_date_id
+        and tbl.start_time_id = traj_table.start_time_id
+        and tbl.end_date_id = traj_table.end_date_id
+        and tbl.end_time_id = traj_table.end_time_id
+        and tbl.mmsi = traj_table.mmsi
+        and tbl.imo is not distinct from traj_table.imo;
 """
     return duckdb.query(q).to_arrow_table()
 

@@ -1,0 +1,11 @@
+-- The first and the last track of every vessel in the days [$1; $2]: the
+-- content of the staging table after the gaps of those days have been loaded.
+INSERT INTO {{ staging_table }} BY NAME
+SELECT *
+FROM (
+{% include "gap_extract.sql.jinja2" %}
+) AS tracks
+QUALIFY
+    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {{ first_track_order }}) = 1
+    OR
+    row_number() OVER (PARTITION BY mmsi, imo ORDER BY {{ last_track_order }}) = 1

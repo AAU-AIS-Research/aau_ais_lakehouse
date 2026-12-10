@@ -126,8 +126,9 @@ callback (context `obj`, exposed as `AISContext`):
 
 `db` commands connect through `settings.hardcharger.connect(autocommit=True)` and
 execute migrations/queries via an ADBC `Connection` cursor. Gap loading is not
-exposed via the CLI — call `aau_ais_traj.transform_traj_to_gap` /
-`load_gap_fact` from Python.
+exposed via the CLI — call `aau_ais_traj.extract_traj_to_gap` /
+`transform_traj_to_gap` / `load_gap_fact` with `gap_staging_table.StagingTable`
+from Python.
 
 ## Architecture: the Load Pipeline
 
@@ -185,6 +186,16 @@ such as `dim.gap_imp_mv_dim` exist only in SQL migrations, not as Python classes
 - `transform_traj_to_gap.py` — derives gap rows from already-loaded traj/stop
   facts in an in-memory (spatial) DuckDB, using core `duckdb_macros` plus
   `get_gap_type`/`get_gap_explanation` macros.
+- `extract_traj_to_gap.extract(con, date_id)` — reads one day's traj/stop
+  facts (by `start_date_id`) as the input of `transform_traj_to_gap`
+  (template `gap_extract.sql.jinja2`).
+- `gap_staging_table.StagingTable` — maintains `lakehouse.staging.cross_day_gap`:
+  the first and last track per `(mmsi, imo)` of the days gaps have been
+  created for. Days must be loaded consecutively (the day before or after the
+  loaded range, by `start_date_id`). `merge_into` adds the adjacent side to a
+  day's data before the transform, `expand` updates the table after the load
+  (DELETE + INSERT, so the migration's table definition is kept), and `rebuild`
+  recreates it from the facts (template `gap_staging_rebuild.sql.jinja2`).
 - `load_gap_fact.load(...)` — loads gaps into `lakehouse.fact.ais_gap_fact`
   (`ais_gap_id` = max+row_number, via `ais_gap_fact_load.sql.jinja2`), resolving
   start/end segment (`ais_traj_id`/`ais_stop_id`) and point ids by joining the
@@ -230,6 +241,8 @@ Location: `packages/schema/src/aau_ais_schema/sql/`.
 - `migrations/vNNN_*.sql` — **create** migrations; applied **ascending** on `db create`.
 - `migrations/uNNN_*.sql` — **drop** migrations; applied **descending** on `db drop`.
 - `compaction.sql` — DuckLake checkpoint (expire/merge/cleanup), run by `db compress`.
+- `gap_checks.sql` — manual consistency checks of `ais_gap_fact` against the
+  traj/stop facts and `lakehouse.staging.cross_day_gap` (not run by the CLI).
 
 Current pairs: `v001/u001` initial schema (dim tables + `ais_point_fact`,
 `ais_traj_fact`, `ais_stop_fact`), `v002/u002` gap tables +

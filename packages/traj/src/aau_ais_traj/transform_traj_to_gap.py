@@ -108,7 +108,26 @@ where geom is not null;
     return con.query(q).to_arrow_table()
 
 
+def __drop_invalid_gaps(gaps: Table) -> Table:
+    q = """
+select
+    count(*) filter (where end_ts <= start_ts)  as invalid,
+    count(*)                                    as total
+from gaps;
+"""
+    invalid, total = duckdb.query(q).fetchall()[0]
+    if invalid == 0:
+        return gaps
+
+    logger.warning(
+        "Dropping %s of %s gaps that do not end after they start: the tracks overlap",
+        invalid,
+        total,
+    )
+    return duckdb.query("select * from gaps where end_ts > start_ts;").to_arrow_table()
+
+
 def transform(data: Table) -> Table:
     with __setup_connection() as con:
         __store_data(con, data)
-        return __generate_vessel_track_gaps(con)
+        return __drop_invalid_gaps(__generate_vessel_track_gaps(con))
